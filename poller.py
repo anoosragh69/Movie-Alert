@@ -14,6 +14,7 @@ nothing site-specific is hardcoded -- if BookMyShow/District change their
 markup you only edit config, not code.
 """
 
+import argparse
 import json
 import os
 import random
@@ -63,6 +64,18 @@ def load_json(path, default=None):
 def save_json(path, data):
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
+
+
+def log(message):
+    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}", flush=True)
+
+
+def as_bool(value, default=False):
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 def normalize_date(value):
@@ -381,18 +394,19 @@ def run_district(cfg, state):
     )
     previous = dict(state.get("dates") or {})
     checked = False
+    alerted = False
 
     for date in dates:
         try:
             data = fetch_district(cfg, date)
         except (requests.RequestException, ValueError) as exc:
-            print(f"[{label}] {date} fetch failed: {exc}")
+            log(f"[{label}] {date} fetch failed: {exc}")
             continue
 
         checked = True
         available = is_available_district(data, cfg, date)
         was = bool(previous.get(date))
-        print(f"[{label}] {date} available={available} (was {was})")
+        log(f"[{label}] {date} available={available} (was {was})")
 
         if available and not was:
             venue = (
@@ -408,12 +422,13 @@ def run_district(cfg, state):
                 f"Book here: {cfg.get('target_url') or 'https://www.district.in/'}"
             )
             send_telegram(cfg["telegram_bot_token"], cfg["telegram_chat_id"], msg)
-            print(f"[{label}] notification sent for {pretty_date(date)}")
+            alerted = True
+            log(f"[{label}] notification sent for {pretty_date(date)}")
 
         previous[date] = available
 
     if not checked:
-        return 0
+        return alerted
 
     previous = {date: previous.get(date, False) for date in dates}
     state_changed = state.get("dates") != previous
@@ -427,13 +442,11 @@ def run_district(cfg, state):
         state["checked_at"] = int(time.time())
         save_json(STATE_PATH, state)
 
-    return 0
+    return alerted
 
 
-def main():
-    cfg = load_config()
-    state = load_json(STATE_PATH, default={"available": False}) or {"available": False}
-
+def check_once(cfg, state):
+    """Run a single availability check. Returns True if a new alert was sent."""
     if cfg.get("detector") == "district_cinema_date":
         return run_district(cfg, state)
 
@@ -443,13 +456,14 @@ def main():
     try:
         page = fetch(cfg)
     except requests.RequestException as exc:
-        # Transient network/blocking errors shouldn't crash the workflow.
-        print(f"[{label}] fetch failed: {exc}")
-        return 0
+        # Transient network/blocking errors shouldn't stop a long-running watcher.
+        log(f"[{label}] fetch failed: {exc}")
+        return False
 
     available = is_available(page, cfg)
-    print(f"[{label}] available={available} (was {state.get('available')})")
+    log(f"[{label}] available={available} (was {state.get('available')})")
 
+    alerted = False
     if available and not state.get("available"):
         if cfg.get("detector") in ("bms_date", "venue_date"):
             rd = cfg["requested_date"]
@@ -471,7 +485,8 @@ def main():
                 f"Book here: {cfg['target_url']}"
             )
         send_telegram(cfg["telegram_bot_token"], cfg["telegram_chat_id"], msg)
-        print(f"[{label}] notification sent")
+        alerted = True
+        log(f"[{label}] notification sent")
 
     # Persist current state so we don't re-alert every run.
     if available != state.get("available"):
@@ -479,6 +494,99 @@ def main():
         state["checked_at"] = int(time.time())
         save_json(STATE_PATH, state)
 
+    return alerted
+
+
+def resolve_interval(cfg, cli_value):
+    value = cli_value
+    if value is None:
+        value = (
+            os.environ.get("POLL_INTERVAL_SECONDS")
+            or cfg.get("poll_interval_seconds")
+            or 30
+        )
+    try:
+        interval = float(value)
+    except (TypeError, ValueError):
+        sys.exit(f"Invalid poll interval: {value!r}")
+    if interval <= 0:
+        sys.exit("Poll interval must be greater than 0")
+    return interval
+
+
+def watch_forever(cfg, state, interval, exit_after_alert):
+    """Poll until booking opens (or forever when exit_after_alert is false)."""
+    target = (
+        cfg.get("district_cinema_label")
+        or cfg.get("theatre")
+        or cfg.get("requested_date")
+        or "target"
+    )
+    label = f"{cfg.get('movie', 'movie')} @ {target}"
+    log(f"[{label}] watching every {interval:g}s (Ctrl-C to stop)")
+
+    errors = 0
+    while True:
+        started = time.time()
+        alerted = False
+        try:
+            alerted = check_once(cfg, state)
+            errors = 0
+        except KeyboardInterrupt:
+            log(f"[{label}] stopped")
+            return 0
+        except Exception as exc:
+            # Keep the watcher alive through unexpected transient failures.
+            errors += 1
+            log(f"[{label}] poll failed: {exc!r} (consecutive failures: {errors})")
+
+        if alerted and exit_after_alert:
+            log(f"[{label}] booking found; exiting. Restart the service to keep watching.")
+            return 0
+
+        delay = interval
+        if errors:
+            # Back off up to 5 minutes while the endpoint is failing.
+            delay = min(interval * (2 ** min(errors, 5)), 300.0)
+        elapsed = time.time() - started
+        try:
+            time.sleep(max(0.0, delay - elapsed))
+        except KeyboardInterrupt:
+            log(f"[{label}] stopped")
+            return 0
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Movie ticket booking watcher")
+    parser.add_argument(
+        "--loop",
+        action="store_true",
+        help="keep polling continuously (use this on a VPS / with systemd)",
+    )
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="seconds between polls in --loop mode (default: 30)",
+    )
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    cfg = load_config()
+    state = load_json(STATE_PATH, default={"available": False}) or {"available": False}
+
+    if args.loop:
+        interval = resolve_interval(cfg, args.interval)
+        exit_after_alert = as_bool(
+            os.environ.get("EXIT_AFTER_ALERT", cfg.get("exit_after_alert", True)),
+            default=True,
+        )
+        return watch_forever(cfg, state, interval, exit_after_alert)
+
+    check_once(cfg, state)
     return 0
 
 

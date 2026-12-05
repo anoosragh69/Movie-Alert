@@ -1,0 +1,21 @@
+[Unit]
+Description=Movie ticket booking watcher
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=moviealert
+Group=moviealert
+WorkingDirectory=/opt/movie-alert
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-/opt/movie-alert/.env
+ExecStart=/opt/movie-alert/.venv/bin/python /opt/movie-alert/poller.py --loop
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

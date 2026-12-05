@@ -1,44 +1,93 @@
 # Movie-Alert
 
 Get a **Telegram** ping the moment a specific **movie + theatre + date** opens
-for booking on BookMyShow. Runs on **GitHub Actions**, triggered every ~10 min
-by **cron-job.org** — nothing to keep running on your own machine.
+for booking on **District** or **BookMyShow**.
 
-<img width="1220" height="1076" alt="Media" src="https://github.com/user-attachments/assets/3c6a8f8e-5458-42a5-a870-9001a9990de3" />
-
+Runs as a long-lived poller on a **Linux VPS** (systemd), checking every **30
+seconds** by default — no cron, no 10-minute gap. It stops automatically after
+sending the first alert.
 
 ## How it works
 
-1. **cron-job.org** triggers the workflow every ~10 min (GitHub's own scheduler
-   is unreliable, so we trigger it externally).
-2. `poller.py` fetches the BMS page through **ScraperAPI** (an India IP — BMS
-   blocks foreign/datacenter IPs and returns 403 otherwise).
-3. It checks whether your target is open and, on the `False → True` flip, sends
-   one Telegram message. Last-seen state lives in `state.json`.
+1. `poller.py --loop` checks the target continuously at a configurable interval.
+2. On the first `closed -> open` transition it sends one Telegram message. By
+   default it then exits, so the systemd service stops cleanly.
+3. `state.json` persists the last-seen state, so restarts don't send duplicate
+   alerts.
+
+## VPS install (systemd)
+
+Requirements: a Linux VPS with `python3` and `python3-venv`.
+
+```bash
+git clone <your-repo-url> movie-alert
+cd movie-alert
+sudo deploy/install.sh
+sudo nano /opt/movie-alert/.env    # add TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID
+sudo systemctl start movie-alert
+```
+
+Follow the polling logs live:
+
+```bash
+sudo journalctl -u movie-alert -f
+```
+
+The installer copies the app to `/opt/movie-alert`, creates the `moviealert`
+system user, installs dependencies into `/opt/movie-alert/.venv`, and
+installs/enables `movie-alert.service`.
+
+To change the movie, theatre, dates or detector, edit
+`/opt/movie-alert/config.json`, then:
+
+```bash
+sudo systemctl restart movie-alert
+```
+
+Useful commands:
+
+```bash
+sudo systemctl status movie-alert
+sudo systemctl stop movie-alert
+sudo systemctl restart movie-alert
+```
+
+To run it in the foreground without systemd:
+
+```bash
+python3 poller.py --loop            # poll forever, 30s interval
+python3 poller.py --loop --interval 15
+python3 poller.py                   # one-shot check (legacy GitHub Actions mode)
+```
 
 ## 1. Telegram bot
 
 - Message **@BotFather** → `/newbot` → copy the **token**.
 - Send your new bot any message, then open
-  `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy the `chat.id` — that's
-  your **chat id**.
+  `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy the `chat.id` —
+  that's your **chat id**.
+- Put both in `/opt/movie-alert/.env` (see `.env.example`).
 
-## 2. ScraperAPI key
+## 2. Polling options
 
-Sign up at **scraperapi.com** (free tier) and copy your API key.
+Environment variables go in `/opt/movie-alert/.env`; the matching config keys
+go in `config.json`. Environment variables win.
 
-## 3. Add repo secrets
+| Env var | Config key | Default | Meaning |
+|---|---|---|---|
+| `POLL_INTERVAL_SECONDS` | `poll_interval_seconds` | `30` | Seconds between checks |
+| `EXIT_AFTER_ALERT` | `exit_after_alert` | `1` / `true` | Stop after the first alert. Set `0` to keep watching (e.g. to alert for multiple dates) |
+| `PROXY_URL` | — | unset | HTTP(S) proxy for an India egress |
+| `SCRAPERAPI_KEY` | — | unset | ScraperAPI key for an India egress |
 
-**Settings → Secrets and variables → Actions:**
+The poller also backs off (up to 5 minutes) while requests keep failing, and
+logs each failed poll instead of crashing.
 
-- `TELEGRAM_BOT_TOKEN`
-- `TELEGRAM_CHAT_ID`
-- `SCRAPERAPI_KEY`
-
-## 4. Configure `config.json`
+## 3. Configure `config.json`
 
 Pick a `detector`. The page URL is built from `url_template` + `requested_date`.
-After editing, reset `state.json` to `{"available": false}`.
+After editing, reset `state.json` to `{"available": false}` (only needed if you
+want to clear old state).
 
 **`venue_date`** — a specific theatre opens for a specific date (most precise):
 ```json
@@ -59,52 +108,47 @@ Use `"venue_codes": ["PVPZ","INPR"]` to fire when *any* of several theatres open
   "url_template": ".../buytickets/ET00480917/{date}", "min_references": 10 }
 ```
 
+**`district_cinema_date`** — a District cinema opens sessions for one or more
+dates (the current config). Uses `district_cinema_id`, `district_content_id` /
+`district_movie_code`, and `requested_date` or `requested_dates`.
+
 **Finding the values:** read `<city>/<slug>/<ETcode>/<date>` from the movie's
 "Book tickets" URL. For `venue_code`, open a date where the theatre *is* open and
 read its cinema link `.../cinemas/<city>/<venue-slug>/buytickets/<CODE>/<date>` —
 the `<CODE>` (e.g. `PVPZ`, `INPR`) is the value.
 
-## 5. Schedule it with cron-job.org
+## Geo-block (only if your VPS gets blocked)
 
-**a. GitHub token** — *Settings → Developer settings → Personal access tokens →
-Fine-grained tokens → Generate*. Scope it to this repo, permission
-**Actions: Read and write**. Copy the token.
+BookMyShow serves India and blocks foreign/datacenter IPs. If your VPS is in
+India, a direct request is enough. Otherwise set one of these in
+`/opt/movie-alert/.env`:
 
-**b. cron-job.org** — create a cronjob:
+- `PROXY_URL` — a standard HTTP(S) proxy in India, e.g.
+  `http://user:pass@in-proxy-host:port`.
+- `SCRAPERAPI_KEY` — routes through ScraperAPI with `country_code=in`.
 
-| Field | Value |
-|---|---|
-| URL | `https://api.github.com/repos/<you>/<repo>/actions/workflows/booking-watch.yml/dispatches` |
-| Schedule | every 10 minutes |
-| Method | `POST` |
-| Header | `Accept: application/vnd.github+json` |
-| Header | `Authorization: Bearer <your-token>` |
-| Header | `X-GitHub-Api-Version: 2022-11-28` |
-| Body | `{"ref":"main"}` |
+District's API usually works from anywhere, but the same overrides apply.
 
-Save, then **Run now**. GitHub returns `204`; a run appears under **Actions**.
-From then on it fires every 10 min. Keep the token only in cron-job.org.
+## Legacy GitHub Actions mode
 
-## Geo-block (why ScraperAPI)
+The old workflow is still in `.github/workflows/booking-watch.yml` and runs
+`poller.py` once per invocation. It is no longer needed when using the VPS —
+the systemd service replaces both GitHub Actions and the external cron trigger.
 
-BMS only serves India and blocks datacenter IPs, so GitHub's US runners get a
-**403** on a direct request. `SCRAPERAPI_KEY` routes through an India IP and fixes
-it. Alternatives: set a `PROXY_URL` secret (India proxy), or run from a machine in
-India. It's IP/geo-based — headers alone won't get past it.
-
-## Reuse it (fork)
-
-Fork the repo, **enable Actions** on the fork (off by default), add your own
-secrets, edit `config.json`, reset `state.json`, and set up your own cron-job.org
-trigger. Each fork is independent with its own Telegram chat. No branches needed —
-date-only vs theatre-specific is just the `detector` field.
+**Disable your cron-job.org trigger** (and any GitHub schedule) once the VPS
+watcher is running, otherwise both will poll and you may get duplicate alerts.
+Running `poller.py` without `--loop` keeps the one-shot behavior if you ever
+want to keep the Actions setup.
 
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `poller.py` | Fetch page, detect availability, send Telegram alert |
+| `poller.py` | Fetch, detect availability, send Telegram alerts; `--loop` mode for VPS |
 | `config.json` | Your movie / date / theatre target |
-| `.github/workflows/booking-watch.yml` | The runner (dispatched by cron-job.org) |
+| `.env.example` | Template for Telegram credentials and polling overrides |
+| `deploy/install.sh` | One-time VPS installer (venv + systemd service) |
+| `deploy/movie-alert.service` | systemd unit used by the installer |
 | `requirements.txt` | Python deps (`requests`) |
-| `state.json` | Auto-managed; tracks last-seen availability |
+| `state.json` | Tracks last-seen availability (auto-managed) |
+| `.github/workflows/booking-watch.yml` | Legacy one-shot GitHub Actions runner |
