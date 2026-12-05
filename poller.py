@@ -514,6 +514,29 @@ def resolve_interval(cfg, cli_value):
     return interval
 
 
+def send_startup_message(cfg, interval):
+    """Tell Telegram that a long-running watcher just started."""
+    dates = cfg.get("requested_dates") or [cfg.get("requested_date")]
+    date_labels = [pretty_date(d) for d in dates if d]
+    venue = (
+        cfg.get("district_cinema_label")
+        or cfg.get("venue_label")
+        or cfg.get("theatre")
+        or cfg.get("district_cinema_id")
+    )
+
+    lines = ["Movie watcher started", "", f"Movie: {cfg.get('movie', 'Movie')}"]
+    if venue:
+        lines.append(f"Theatre: {venue}")
+    if date_labels:
+        lines.append(f"Dates: {', '.join(date_labels)}")
+    lines.extend(
+        ["", f"Polling every {interval:g}s. You'll get another alert when booking opens."]
+    )
+
+    send_telegram(cfg["telegram_bot_token"], cfg["telegram_chat_id"], "\n".join(lines))
+
+
 def watch_forever(cfg, state, interval, exit_after_alert):
     """Poll until booking opens (or forever when exit_after_alert is false)."""
     target = (
@@ -524,6 +547,13 @@ def watch_forever(cfg, state, interval, exit_after_alert):
     )
     label = f"{cfg.get('movie', 'movie')} @ {target}"
     log(f"[{label}] watching every {interval:g}s (Ctrl-C to stop)")
+
+    if as_bool(os.environ.get("STARTUP_MESSAGE", cfg.get("startup_message", True)), default=True):
+        try:
+            send_startup_message(cfg, interval)
+            log(f"[{label}] startup notification sent")
+        except Exception as exc:
+            log(f"[{label}] startup notification failed: {exc!r}")
 
     errors = 0
     while True:

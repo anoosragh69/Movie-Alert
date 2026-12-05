@@ -81,6 +81,7 @@ go in `config.json`. Environment variables win.
 |---|---|---|---|
 | `POLL_INTERVAL_SECONDS` | `poll_interval_seconds` | `30` | Seconds between checks |
 | `EXIT_AFTER_ALERT` | `exit_after_alert` | `1` / `true` | Stop after the first alert. Set `0` to keep watching (e.g. to alert for multiple dates) |
+| `STARTUP_MESSAGE` | `startup_message` | `1` / `true` | Send a Telegram message whenever the watcher starts |
 | `PROXY_URL` | — | unset | HTTP(S) proxy for an India egress |
 | `SCRAPERAPI_KEY` | — | unset | ScraperAPI key for an India egress |
 
