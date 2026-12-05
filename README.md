@@ -22,10 +22,14 @@ Requirements: a Linux VPS with `python3` and `python3-venv`.
 ```bash
 git clone <your-repo-url> movie-alert
 cd movie-alert
-sudo deploy/install.sh
+sudo bash deploy/install.sh
 sudo nano /opt/movie-alert/.env    # add TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID
 sudo systemctl start movie-alert
 ```
+
+The installer copies the checkout to `/opt/movie-alert`, so the clone itself can
+live anywhere (e.g. your home directory). Invoke the installer with `bash` even
+if the executable bit was lost during checkout.
 
 Follow the polling logs live:
 

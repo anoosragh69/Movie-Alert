@@ -21,22 +21,31 @@ if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
 fi
 
 mkdir -p "$APP_DIR"
-install -m 0644 "$SOURCE_DIR/poller.py" "$APP_DIR/poller.py"
-install -m 0644 "$SOURCE_DIR/requirements.txt" "$APP_DIR/requirements.txt"
+
+install_file() {
+  local src="$1" dest="$2" mode="$3"
+  if [[ -e "$dest" && "$src" -ef "$dest" ]]; then
+    return 0
+  fi
+  install -m "$mode" "$src" "$dest"
+}
+
+install_file "$SOURCE_DIR/poller.py" "$APP_DIR/poller.py" 0644
+install_file "$SOURCE_DIR/requirements.txt" "$APP_DIR/requirements.txt" 0644
 
 if [[ ! -f "$APP_DIR/config.json" ]]; then
-  install -m 0644 "$SOURCE_DIR/config.json" "$APP_DIR/config.json"
+  install_file "$SOURCE_DIR/config.json" "$APP_DIR/config.json" 0644
 else
   echo "Keeping existing $APP_DIR/config.json"
 fi
 
 if [[ ! -f "$APP_DIR/state.json" ]]; then
-  install -m 0664 "$SOURCE_DIR/state.json" "$APP_DIR/state.json"
+  install_file "$SOURCE_DIR/state.json" "$APP_DIR/state.json" 0664
 fi
 
 NEED_ENV=0
 if [[ ! -f "$APP_DIR/.env" ]]; then
-  install -m 0600 "$SOURCE_DIR/.env.example" "$APP_DIR/.env"
+  install_file "$SOURCE_DIR/.env.example" "$APP_DIR/.env" 0600
   NEED_ENV=1
 fi
 
