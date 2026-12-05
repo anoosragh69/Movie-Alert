@@ -51,14 +51,15 @@ fi
 
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR"
 
-if [[ ! -x "$APP_DIR/.venv/bin/python" ]]; then
+if [[ ! -x "$APP_DIR/.venv/bin/python" || ! -x "$APP_DIR/.venv/bin/pip" ]]; then
+  rm -rf "$APP_DIR/.venv"
   if ! python3 -m venv "$APP_DIR/.venv"; then
     echo "Failed to create a virtualenv. Install python3-venv (Debian/Ubuntu: sudo apt install python3-venv)." >&2
     exit 1
   fi
 fi
-"$APP_DIR/.venv/bin/pip" install --quiet --upgrade pip
-"$APP_DIR/.venv/bin/pip" install --quiet -r "$APP_DIR/requirements.txt"
+"$APP_DIR/.venv/bin/python" -m pip install --quiet --upgrade pip
+"$APP_DIR/.venv/bin/python" -m pip install --quiet -r "$APP_DIR/requirements.txt"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR"
 
 install -m 0644 "$SOURCE_DIR/deploy/movie-alert.service" "/etc/systemd/system/${SERVICE_NAME}.service"
