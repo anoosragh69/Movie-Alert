@@ -1,8 +1,9 @@
 {
-  "detector": "venue_date",
-  "movie": "Dune: Part Three (IMAX 2D)",
-  "requested_date": "20261222",
-  "venue_code": "PLTD",
-  "venue_label": "PVR: Lulu, Trivandrum",
-  "url_template": "https://in.bookmyshow.com/movies/thiruvananthapuram-trivandrum/dune-part-three/buytickets/ET00526290/{date}"
+  "detector": "district_cinema_date",
+  "movie": "Train",
+  "requested_date": "20261206",
+  "district_cinema_id": "1012280",
+  "district_cinema_label": "Galaxy Cinemas G[XL], Vellore",
+  "district_movie_code": "kdtls7xhl7m",
+  "target_url": "https://www.district.in/movies/seat-layout/kdtls7xhl7m?encsessionid=1012280-35583__1796550300__5649__19080-obdx1z-kdtls7xhl7m&fromdate=2026-12-06&freeseating=false&fromsessions=true&type=CINEMAS&contentid=168832"
 }

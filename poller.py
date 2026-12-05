@@ -16,7 +16,9 @@ markup you only edit config, not code.
 
 import json
 import os
+import random
 import re
+import string
 import sys
 import time
 import urllib.parse
@@ -63,6 +65,44 @@ def save_json(path, data):
         json.dump(data, fh, indent=2)
 
 
+def normalize_date(value):
+    """Accept 20261222 or 2026-12-22 and return 2026-12-22 (the API format)."""
+    text = str(value)
+    if re.fullmatch(r"\d{8}", text):
+        return f"{text[:4]}-{text[4:6]}-{text[6:]}"
+    return text
+
+
+def pretty_date(value):
+    text = normalize_date(value)
+    match = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", text)
+    if match:
+        return f"{match.group(3)}-{match.group(2)}-{match.group(1)}"
+    return text
+
+
+def district_guest_token():
+    """District's web client sends a random guest token on unauthenticated calls."""
+    return (
+        f"{int(time.time() * 1000)}_{random.randint(0, 10**18)}_"
+        f"{''.join(random.choices(string.ascii_lowercase + string.digits, k=32))}"
+    )
+
+
+def district_headers():
+    return {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "x-guest-token": district_guest_token(),
+        "x-app-type": "ed_web",
+        "x-client-id": "district-web",
+        "x-app-version": "11.11.1",
+        "Origin": "https://www.district.in",
+        "Referer": "https://www.district.in/",
+        "User-Agent": DEFAULT_HEADERS["User-Agent"],
+    }
+
+
 def load_config():
     cfg = load_json(CONFIG_PATH, default={}) or {}
 
@@ -88,14 +128,18 @@ def load_config():
     if cfg.get("url_template") and cfg.get("requested_date"):
         cfg["target_url"] = cfg["url_template"].format(date=cfg["requested_date"])
 
-    required = ["target_url", "telegram_bot_token", "telegram_chat_id"]
+    required = ["telegram_bot_token", "telegram_chat_id"]
     detector = cfg.get("detector")
-    if detector in ("bms_date", "venue_date"):
-        required.append("requested_date")
-    elif detector != "venue_date":
-        required.append("theatre")
-    if detector == "venue_date" and not (cfg.get("venue_code") or cfg.get("venue_codes")):
-        sys.exit("venue_date detector needs 'venue_code' or 'venue_codes'")
+    if detector == "district_cinema_date":
+        required.append("district_cinema_id")
+        if not (cfg.get("requested_date") or cfg.get("requested_dates")):
+            sys.exit("district_cinema_date detector needs 'requested_date' or 'requested_dates'")
+    elif detector in ("bms_date", "venue_date"):
+        required += ["target_url", "requested_date"]
+        if detector == "venue_date" and not (cfg.get("venue_code") or cfg.get("venue_codes")):
+            sys.exit("venue_date detector needs 'venue_code' or 'venue_codes'")
+    else:
+        required += ["target_url", "theatre"]
     missing = [k for k in required if not cfg.get(k)]
     if missing:
         sys.exit(f"Missing required config: {', '.join(missing)}")
@@ -159,6 +203,69 @@ def fetch(cfg):
     )
     resp.raise_for_status()
     return resp.text
+
+
+def fetch_district(cfg, date):
+    """
+    Ask District's web API whether a cinema has sessions on a date.
+
+    District's pages are client-rendered, so scraping HTML is useless. The
+    web client instead calls this per-cinema sessions endpoint with a random
+    guest token; an empty sessions list means the venue hasn't opened that
+    date yet.
+    """
+    api_base = cfg.get("district_api_base", "https://api.edition.in").rstrip("/")
+    url = f"{api_base}/gw/consumer/movies/v1/cinema/sessions"
+    params = {
+        "meta": "1",
+        "reqData": "1",
+        "cinemaId": str(cfg["district_cinema_id"]),
+        "date": date,
+    }
+    headers = district_headers()
+    proxy = os.environ.get("PROXY_URL")
+    proxies = {"http": proxy, "https": proxy} if proxy else None
+
+    resp = requests.get(url, params=params, headers=headers, timeout=30, proxies=proxies)
+    if resp.status_code in (401, 403):
+        # Guest tokens are throwaway; retry once with a fresh one.
+        resp = requests.get(url, params=params, headers=district_headers(), timeout=30, proxies=proxies)
+
+    scraper_key = os.environ.get("SCRAPERAPI_KEY")
+    if not resp.ok and scraper_key:
+        # Same India egress trick used for BookMyShow, forwarding our headers.
+        target = f"{url}?{urllib.parse.urlencode(params)}"
+        api_url = "https://api.scraperapi.com/?" + urllib.parse.urlencode(
+            {
+                "api_key": scraper_key,
+                "country_code": "in",
+                "keep_headers": "true",
+                "url": target,
+            }
+        )
+        resp = requests.get(api_url, headers=headers, timeout=90)
+
+    resp.raise_for_status()
+    return resp.json()
+
+
+def is_available_district(data, cfg, date):
+    """
+    Booking is open for a District cinema when the sessions list has at least
+    one session for the requested date. When district_movie_code is set, only
+    sessions for that movie count (other movies at the same cinema don't).
+    """
+    sessions = (data.get("pageData") or {}).get("sessions") or []
+    movie_code = str(cfg.get("district_movie_code") or "").strip().lower()
+    for session in sessions:
+        if str(session.get("showDate")) != date:
+            continue
+        if movie_code:
+            code = str(session.get("fid") or session.get("mcd") or "").strip().lower()
+            if code != movie_code:
+                continue
+        return True
+    return False
 
 
 def is_available_bms_date(page_text, cfg):
@@ -250,9 +357,71 @@ def is_available_generic(page_text, cfg):
     return has_open and not only_closed
 
 
+def run_district(cfg, state):
+    """Poll District for one or more dates and alert on each False -> True flip."""
+    dates = cfg.get("requested_dates") or [cfg.get("requested_date")]
+    dates = [normalize_date(d) for d in dates if d]
+    label = (
+        f"{cfg.get('movie', 'movie')} @ "
+        f"{cfg.get('district_cinema_label') or cfg.get('district_cinema_id')}"
+    )
+    previous = dict(state.get("dates") or {})
+    checked = False
+
+    for date in dates:
+        try:
+            data = fetch_district(cfg, date)
+        except (requests.RequestException, ValueError) as exc:
+            print(f"[{label}] {date} fetch failed: {exc}")
+            continue
+
+        checked = True
+        available = is_available_district(data, cfg, date)
+        was = bool(previous.get(date))
+        print(f"[{label}] {date} available={available} (was {was})")
+
+        if available and not was:
+            venue = (
+                cfg.get("district_cinema_label")
+                or cfg.get("venue_label")
+                or cfg.get("district_cinema_id")
+            )
+            msg = (
+                f"🎬 Booking just OPENED!\n\n"
+                f"{cfg.get('movie', 'Movie')}\n"
+                f"Theatre: {venue}\n"
+                f"Date: {pretty_date(date)}\n\n"
+                f"Book here: {cfg.get('target_url') or 'https://www.district.in/'}"
+            )
+            send_telegram(cfg["telegram_bot_token"], cfg["telegram_chat_id"], msg)
+            print(f"[{label}] notification sent for {pretty_date(date)}")
+
+        previous[date] = available
+
+    if not checked:
+        return 0
+
+    previous = {date: previous.get(date, False) for date in dates}
+    state_changed = state.get("dates") != previous
+    any_available = any(previous.values())
+    if state.get("available") != any_available:
+        state_changed = True
+
+    if state_changed:
+        state["dates"] = previous
+        state["available"] = any_available
+        state["checked_at"] = int(time.time())
+        save_json(STATE_PATH, state)
+
+    return 0
+
+
 def main():
     cfg = load_config()
     state = load_json(STATE_PATH, default={"available": False}) or {"available": False}
+
+    if cfg.get("detector") == "district_cinema_date":
+        return run_district(cfg, state)
 
     target_desc = cfg.get("theatre") or cfg.get("requested_date", "target")
     label = f"{cfg.get('movie', 'movie')} @ {target_desc}"
