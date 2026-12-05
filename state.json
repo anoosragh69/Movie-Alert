@@ -1,3 +1,7 @@
 {
-  "available": false
+  "available": true,
+  "dates": {
+    "2026-12-06": true
+  },
+  "checked_at": 1796466650
 }
