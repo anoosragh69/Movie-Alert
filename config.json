@@ -1,9 +1,10 @@
 {
   "detector": "district_cinema_date",
-  "movie": "Train",
-  "requested_date": "20261206",
+  "movie": "Avengers: Doomsday",
+  "requested_dates": ["20261217", "20261218"],
   "district_cinema_id": "1012280",
   "district_cinema_label": "Galaxy Cinemas G[XL], Vellore",
-  "district_movie_code": "kdtls7xhl7m",
-  "target_url": "https://www.district.in/movies/seat-layout/kdtls7xhl7m?encsessionid=1012280-35583__1796550300__5649__19080-obdx1z-kdtls7xhl7m&fromdate=2026-12-06&freeseating=false&fromsessions=true&type=CINEMAS&contentid=168832"
+  "district_content_id": "176735",
+  "district_movie_code": "Mm5dpqTqJz",
+  "target_url": "https://www.district.in/movies/avengers-doomsday-movie-tickets-in-vellore-MV176735?frmtid=Mm5dpqTqJz"
 }

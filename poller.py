@@ -252,15 +252,29 @@ def fetch_district(cfg, date):
 def is_available_district(data, cfg, date):
     """
     Booking is open for a District cinema when the sessions list has at least
-    one session for the requested date. When district_movie_code is set, only
-    sessions for that movie count (other movies at the same cinema don't).
+    one session for the requested date. The session is restricted to the
+    configured movie so other movies at the same cinema don't count.
+
+    Matching by district_content_id is preferred because it covers every
+    format/language of the movie; district_movie_code is the fallback.
     """
     sessions = (data.get("pageData") or {}).get("sessions") or []
+    content_id = str(cfg.get("district_content_id") or "").strip()
     movie_code = str(cfg.get("district_movie_code") or "").strip().lower()
+
+    movie_ids = set()
+    if content_id:
+        for movie in (data.get("meta") or {}).get("movies") or []:
+            if str(movie.get("contentId")) == content_id:
+                movie_ids.add(str(movie.get("id")))
+
     for session in sessions:
         if str(session.get("showDate")) != date:
             continue
-        if movie_code:
+        if content_id:
+            if str(session.get("mid")) not in movie_ids:
+                continue
+        elif movie_code:
             code = str(session.get("fid") or session.get("mcd") or "").strip().lower()
             if code != movie_code:
                 continue
